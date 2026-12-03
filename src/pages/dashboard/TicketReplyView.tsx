@@ -676,31 +676,203 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
     });
 
     // Track recipients (TO, CC & BCC) per tab to completely isolate Client tab from Vendor tab
-    const [tabRecipients, setTabRecipients] = useState<Record<string, { to: string[], cc: string[], bcc: string[] }>>({});
+    const [tabRecipients, setTabRecipients] = useState<Record<string, { to: string[], cc: string[], bcc: string[], ccTouched?: boolean }>>({});
     const [vendorEmailsByTab, setVendorEmailsByTab] = useState<Record<string, string[]>>({});
+    const [liveTicketCc, setLiveTicketCc] = useState<string[]>(() => Array.isArray(ticket.cc) ? ticket.cc : []);
 
-    // Dedicated set of true Client emails (strictly separated from Vendor emails)
+    const PUBLIC_EMAIL_DOMAINS = useMemo(() => new Set([
+        'gmail.com', 'googlemail.com', 'yahoo.com', 'outlook.com', 'hotmail.com',
+        'live.com', 'icloud.com', 'edgestone.in', 'edgestone.sg'
+    ]), []);
+
+    // Dedicated set of true Client emails & corporate domains (strictly separated from Vendor emails)
     const clientEmailsSet = useMemo(() => {
         const set = new Set<string>();
         if (ticket.client?.emails) {
-            ticket.client.emails.forEach((e: string) => set.add(e.toLowerCase().trim()));
+            ticket.client.emails.forEach((e: string) => e && set.add(e.toLowerCase().trim()));
         }
-        if (ticket.ticketType !== 'Vendor' && ticket.email) {
+        if (ticket.ticketType !== 'Vendor' && !ticket.isMaintenance && ticket.email) {
             set.add(ticket.email.toLowerCase().trim());
         }
         return set;
-    }, [ticket.client, ticket.ticketType, ticket.email]);
+    }, [ticket.client, ticket.ticketType, ticket.isMaintenance, ticket.email]);
+
+    const clientDomainsSet = useMemo(() => {
+        const set = new Set<string>();
+        clientEmailsSet.forEach(e => {
+            const dom = e.split('@')[1]?.trim();
+            if (dom && !PUBLIC_EMAIL_DOMAINS.has(dom)) set.add(dom);
+        });
+        return set;
+    }, [clientEmailsSet, PUBLIC_EMAIL_DOMAINS]);
+
+    const isClientAddress = useCallback((email?: string): boolean => {
+        if (!email) return false;
+        const clean = email.toLowerCase().trim();
+        if (clientEmailsSet.has(clean)) return true;
+        const dom = clean.split('@')[1]?.trim();
+        return Boolean(dom && !PUBLIC_EMAIL_DOMAINS.has(dom) && clientDomainsSet.has(dom));
+    }, [clientEmailsSet, clientDomainsSet, PUBLIC_EMAIL_DOMAINS]);
+
+    // Assigned upstream vendor emails & domains for THIS ticket/circuit (excluding this ticket's own client domain so dual-role carriers work seamlessly)
+    const assignedVendorEmailsSet = useMemo(() => {
+        const set = new Set<string>();
+        const addAll = (list?: string[]) => {
+            if (!Array.isArray(list)) return;
+            list.forEach(e => {
+                const clean = (e || '').toLowerCase().trim();
+                if (clean && !isClientAddress(clean)) set.add(clean);
+            });
+        };
+        addAll(ticket.vendor?.emails);
+        addAll(ticketCircuit?.vendor?.emails);
+        if (Array.isArray(ticketCircuit?.vendorCircuits)) {
+            ticketCircuit.vendorCircuits.forEach((vc: any) => addAll(vc?.vendor?.emails));
+        }
+        Object.values(vendorEmailsByTab).forEach(list => addAll(list));
+        return set;
+    }, [ticket.vendor, ticketCircuit, vendorEmailsByTab, isClientAddress]);
+
+    const assignedVendorDomainsSet = useMemo(() => {
+        const set = new Set<string>();
+        assignedVendorEmailsSet.forEach(e => {
+            const dom = e.split('@')[1]?.trim();
+            if (dom && !PUBLIC_EMAIL_DOMAINS.has(dom) && !clientDomainsSet.has(dom)) {
+                set.add(dom);
+            }
+        });
+        return set;
+    }, [assignedVendorEmailsSet, PUBLIC_EMAIL_DOMAINS, clientDomainsSet]);
+
+    const isAssignedVendorAddress = useCallback((email?: string): boolean => {
+        if (!email) return false;
+        const clean = email.toLowerCase().trim();
+        if (isClientAddress(clean)) return false; // Ticket's own client is NEVER blocked on the Client tab (dual-role safe)
+        if (assignedVendorEmailsSet.has(clean)) return true;
+        const dom = clean.split('@')[1]?.trim();
+        return Boolean(dom && !PUBLIC_EMAIL_DOMAINS.has(dom) && assignedVendorDomainsSet.has(dom));
+    }, [isClientAddress, assignedVendorEmailsSet, assignedVendorDomainsSet, PUBLIC_EMAIL_DOMAINS]);
+
+    // Single source of truth for default CCs per tab with strict Client/Vendor confidentiality isolation
+    const getDefaultCcsForTab = useCallback((tab: string, currentTo: string[] = [], sourceReply?: Reply): string[] => {
+        const ownMailbox = 'support@edgestone.in';
+        const toLowerSet = new Set((currentTo || []).map(e => (e || '').toLowerCase().trim()).filter(Boolean));
+        const deduped = new Map<string, string>(); // lower -> display
+
+        const tryAdd = (raw: string, allowFn: (lower: string) => boolean) => {
+            const trimmed = (raw || '').trim();
+            if (!trimmed) return;
+            const lower = trimmed.toLowerCase();
+            if (lower === ownMailbox || toLowerSet.has(lower) || deduped.has(lower)) return;
+            if (!allowFn(lower)) return;
+            deduped.set(lower, trimmed);
+        };
+
+        if (tab === 'client') {
+            const allowClientCc = (lower: string) => !isAssignedVendorAddress(lower);
+
+            // 1. Prefer CCs from the specific clicked client reply (if any), else the latest incoming client reply
+            const targetClientReply = (sourceReply && (sourceReply.category === 'client' || (!sourceReply.category && sourceReply.type !== 'vendor')))
+                ? sourceReply
+                : ([...(replies || [])].reverse().find(r => r.type === 'client' && (r.category === 'client' || !r.category))
+                    || [...(replies || [])].reverse().find(r => r.category === 'client' || (!r.category && r.type !== 'vendor')));
+
+            if (targetClientReply) {
+                if (Array.isArray(targetClientReply.cc)) {
+                    targetClientReply.cc.forEach(e => tryAdd(e, allowClientCc));
+                }
+                if (targetClientReply.type === 'client' && Array.isArray(targetClientReply.to)) {
+                    targetClientReply.to.forEach(e => tryAdd(e, allowClientCc));
+                }
+            }
+
+            // 2. Merge persisted ticket.cc (live-synced) so no active client-side stakeholder is dropped
+            const baseTicketCcs = liveTicketCc.length > 0 ? liveTicketCc : (Array.isArray(ticket.cc) ? ticket.cc : []);
+            baseTicketCcs.forEach(e => tryAdd(e, allowClientCc));
+
+            return Array.from(deduped.values());
+        }
+
+        if (tab.startsWith('vendor')) {
+            const isSpecificVendor = tab.startsWith('vendor_');
+            const specificVendorId = isSpecificVendor ? tab.replace('vendor_', '') : null;
+
+            // Collect other vendors' emails & domains on multi-vendor circuits for strict multi-vendor isolation
+            const otherVendorEmails = new Set<string>();
+            const otherVendorDomains = new Set<string>();
+            if (ticketCircuit?.isMultiVendor && Array.isArray(ticketCircuit?.vendorCircuits)) {
+                ticketCircuit.vendorCircuits.forEach((vc: any) => {
+                    if (vc.vendorId !== specificVendorId && Array.isArray(vc.vendor?.emails)) {
+                        vc.vendor.emails.forEach((e: string) => {
+                            const clean = (e || '').toLowerCase().trim();
+                            if (!clean) return;
+                            otherVendorEmails.add(clean);
+                            const dom = clean.split('@')[1]?.trim();
+                            if (dom && !PUBLIC_EMAIL_DOMAINS.has(dom)) otherVendorDomains.add(dom);
+                        });
+                    }
+                });
+            }
+
+            // RULE 1 (P1): Strictly block ALL client emails/domains and other vendors from Vendor CCs
+            const allowVendorCc = (lower: string) => {
+                if (isClientAddress(lower)) return false;
+                if (otherVendorEmails.has(lower)) return false;
+                const dom = lower.split('@')[1]?.trim();
+                if (dom && otherVendorDomains.has(dom)) return false;
+                return true;
+            };
+
+            const isTabVendorReply = (r: Reply) =>
+                isSpecificVendor
+                    ? r.category === tab
+                    : (r.category === 'vendor' || (!r.category && r.type === 'vendor'));
+
+            const targetVendorReply = (sourceReply && isTabVendorReply(sourceReply))
+                ? sourceReply
+                : [...(replies || [])].reverse().find(r => isTabVendorReply(r));
+
+            if (targetVendorReply && Array.isArray(targetVendorReply.cc)) {
+                targetVendorReply.cc.forEach(e => tryAdd(e, allowVendorCc));
+            }
+
+            return Array.from(deduped.values());
+        }
+
+        return [];
+    }, [replies, liveTicketCc, ticket.cc, ticketCircuit, isAssignedVendorAddress, isClientAddress, PUBLIC_EMAIL_DOMAINS]);
+
+    const openReplyModal = useCallback((sourceReply?: Reply) => {
+        const tabState = tabRecipients[activeTab];
+        const currentTo = emailForm.to;
+        const nextCc = (sourceReply || !tabState?.ccTouched)
+            ? getDefaultCcsForTab(activeTab, currentTo, sourceReply)
+            : (tabState.cc || []);
+
+        setEmailForm(prev => ({
+            ...prev,
+            cc: nextCc,
+            subject: getLockedSubject(activeTab)
+        }));
+        if (nextCc.length > 0 || emailForm.bcc.length > 0) {
+            setShowCc(true);
+        }
+        setShowEmailModal(true);
+    }, [activeTab, tabRecipients, emailForm.to, emailForm.bcc.length, getDefaultCcsForTab]);
 
     // Reset emailForm whenever the ticket changes so stale data from a previous ticket don't bleed in
     useEffect(() => {
         setTabRecipients({});
         setVendorEmailsByTab({});
-        const initialVendorEmails = ticket.vendor?.emails || (ticket.ticketType === 'Vendor' && ticket.email ? [ticket.email] : []);
+        setLiveTicketCc(Array.isArray(ticket.cc) ? ticket.cc : []);
+        const initialVendorEmails = (ticket.vendor?.emails || (ticket.ticketType === 'Vendor' && ticket.email ? [ticket.email] : []))
+            .filter((e: string) => !isClientAddress(e));
+        const initialTo = (activeTab === 'vendor' || activeTab.startsWith('vendor_'))
+            ? initialVendorEmails
+            : (ticket.ticketType === 'Vendor' ? (ticket.client?.emails?.[0] ? [ticket.client.emails[0]] : []) : (ticket.email ? [ticket.email] : []));
         setEmailForm({
             from: 'support@edgestone.in',
-            to: (activeTab === 'vendor' || activeTab.startsWith('vendor_'))
-                ? initialVendorEmails
-                : (ticket.ticketType === 'Vendor' ? (ticket.client?.emails?.[0] ? [ticket.client.emails[0]] : []) : (ticket.email ? [ticket.email] : [])),
+            to: initialTo,
             cc: [],
             bcc: [],
             subject: getLockedSubject(activeTab)
@@ -824,13 +996,14 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
     const switchTab = useCallback((newTab: string) => {
         if (newTab === activeTab) return;
 
-        // 1. Snapshot the current tab's active recipients before switching
+        // 1. Snapshot the current tab's active recipients before switching (preserving ccTouched state)
         setTabRecipients(prev => ({
             ...prev,
             [activeTab]: {
                 to: emailForm.to,
                 cc: emailForm.cc,
-                bcc: emailForm.bcc
+                bcc: emailForm.bcc,
+                ccTouched: Boolean(prev[activeTab]?.ccTouched)
             }
         }));
 
@@ -842,7 +1015,7 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
         if (newTab === 'client') {
             const allVendorEmails = new Set(Object.values(vendorEmailsByTab).flat().map(e => e.toLowerCase()));
             if (tabRecipients['client']?.to && tabRecipients['client'].to.length > 0) {
-                targetTo = tabRecipients['client'].to.filter(e => !allVendorEmails.has(e.toLowerCase()));
+                targetTo = tabRecipients['client'].to.filter(e => !allVendorEmails.has(e.toLowerCase()) || isClientAddress(e));
             }
             if (targetTo.length === 0) {
                 if (ticket.ticketType === 'Vendor') {
@@ -857,44 +1030,40 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                     targetTo = ticket.email ? [ticket.email] : [];
                 }
             }
-            if (tabRecipients['client']) {
+            if (tabRecipients['client']?.ccTouched) {
                 targetCc = tabRecipients['client'].cc || [];
                 targetBcc = tabRecipients['client'].bcc || [];
             } else {
-                const clientCcs = new Set<string>();
-                if (ticket.cc && Array.isArray(ticket.cc)) {
-                    ticket.cc.forEach(e => e && clientCcs.add(e.toLowerCase().trim()));
-                }
-                targetCc = Array.from(clientCcs);
-                targetBcc = [];
+                targetCc = getDefaultCcsForTab('client', targetTo);
+                targetBcc = tabRecipients['client']?.bcc || [];
             }
         } else if (newTab.startsWith('vendor')) {
             if (tabRecipients[newTab]?.to && tabRecipients[newTab].to.length > 0) {
-                targetTo = tabRecipients[newTab].to.filter(e => !clientEmailsSet.has(e.toLowerCase().trim()));
+                targetTo = tabRecipients[newTab].to.filter(e => !isClientAddress(e));
             } else if (vendorEmailsByTab[newTab]?.length) {
-                targetTo = vendorEmailsByTab[newTab].filter(e => !clientEmailsSet.has(e.toLowerCase().trim()));
+                targetTo = vendorEmailsByTab[newTab].filter(e => !isClientAddress(e));
             } else if (ticket.vendor?.emails && ticket.vendor.emails.length > 0) {
-                targetTo = ticket.vendor.emails.filter((e: string) => !clientEmailsSet.has(e.toLowerCase().trim()));
+                targetTo = ticket.vendor.emails.filter((e: string) => !isClientAddress(e));
             } else if (ticketCircuit?.vendor?.emails && ticketCircuit.vendor.emails.length > 0) {
-                targetTo = ticketCircuit.vendor.emails.filter((e: string) => !clientEmailsSet.has(e.toLowerCase().trim()));
+                targetTo = ticketCircuit.vendor.emails.filter((e: string) => !isClientAddress(e));
             } else if (ticketCircuit?.vendorCircuits && ticketCircuit.vendorCircuits.length > 0) {
                 const currentVendorId = newTab.replace('vendor_', '');
                 const matchedVc = ticketCircuit.vendorCircuits.find((vc: any) => vc.vendorId === currentVendorId);
                 if (matchedVc?.vendor?.emails) {
-                    targetTo = matchedVc.vendor.emails.filter((e: string) => !clientEmailsSet.has(e.toLowerCase().trim()));
+                    targetTo = matchedVc.vendor.emails.filter((e: string) => !isClientAddress(e));
                 } else if (ticketCircuit.vendorCircuits[0].vendor?.emails) {
-                    targetTo = ticketCircuit.vendorCircuits[0].vendor.emails.filter((e: string) => !clientEmailsSet.has(e.toLowerCase().trim()));
+                    targetTo = ticketCircuit.vendorCircuits[0].vendor.emails.filter((e: string) => !isClientAddress(e));
                 }
-            } else if (ticket.ticketType === 'Vendor' && ticket.email && !clientEmailsSet.has(ticket.email.toLowerCase().trim())) {
+            } else if (ticket.ticketType === 'Vendor' && ticket.email && !isClientAddress(ticket.email)) {
                 targetTo = [ticket.email];
             } else {
                 targetTo = [];
             }
-            if (tabRecipients[newTab]) {
-                targetCc = tabRecipients[newTab].cc || [];
-                targetBcc = tabRecipients[newTab].bcc || [];
+            if (tabRecipients[newTab]?.ccTouched) {
+                targetCc = (tabRecipients[newTab].cc || []).filter(e => !isClientAddress(e));
+                targetBcc = (tabRecipients[newTab].bcc || []).filter(e => !isClientAddress(e));
             } else {
-                targetCc = [];
+                targetCc = getDefaultCcsForTab(newTab, targetTo);
                 targetBcc = [];
             }
         }
@@ -916,7 +1085,7 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
         startTransition(() => {
             setActiveTab(newTab);
         });
-    }, [activeTab, emailForm.to, emailForm.cc, emailForm.bcc, tabRecipients, ticket, ticketCircuit, vendorEmailsByTab, clientEmailsSet]);
+    }, [activeTab, emailForm.to, emailForm.cc, emailForm.bcc, tabRecipients, ticket, ticketCircuit, vendorEmailsByTab, clientEmailsSet, getDefaultCcsForTab, isClientAddress]);
 
     useEffect(() => {
         const tab = searchParams.get('tab');
@@ -1009,14 +1178,13 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                             ? [found.emails[0]]
                             : (ticket.email ? [ticket.email] : []);
 
-                        setTabRecipients(prev => ({
+                        setTabRecipients(prev => (prev.client ? {
                             ...prev,
                             client: {
-                                to: clientTo,
-                                cc: prev.client?.cc || [],
-                                bcc: prev.client?.bcc || []
+                                ...prev.client,
+                                to: clientTo
                             }
-                        }));
+                        } : prev));
 
                         setEmailForm(prev => {
                             if (activeTab !== 'client') return prev;
@@ -1047,27 +1215,27 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                 if (isCancelled) return;
                 const lockedSub = getLockedSubject(activeTab);
 
-                if (emails && emails.length > 0) {
+                const safeVendorEmails = (emails || []).filter((e: string) => !isClientAddress(e));
+                if (safeVendorEmails.length > 0) {
                     setVendorEmailsByTab(prev => ({
                         ...prev,
-                        [currentTab]: emails
+                        [currentTab]: safeVendorEmails
                     }));
                 }
 
-                setTabRecipients(prev => ({
+                setTabRecipients(prev => (prev[currentTab] ? {
                     ...prev,
                     [currentTab]: {
-                        to: emails,
-                        cc: prev[currentTab]?.cc || [],
-                        bcc: prev[currentTab]?.bcc || []
+                        ...prev[currentTab],
+                        to: safeVendorEmails
                     }
-                }));
+                } : prev));
 
                 setEmailForm(prev => {
                     if (activeTab !== currentTab) return prev;
                     return {
                         ...prev,
-                        to: emails,
+                        to: safeVendorEmails,
                         subject: lockedSub
                     };
                 });
@@ -1100,19 +1268,19 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                                 if (isCancelled) return;
                                 const fullVendor = vendors.find(v => v.id === targetVendor?.id || v.name === targetVendor?.name);
                                 if (fullVendor && fullVendor.emails && fullVendor.emails.length > 0) {
+                                    const safeFullVendorEmails = fullVendor.emails.filter((e: string) => !isClientAddress(e));
                                     setVendorEmailsByTab(prev => ({
                                         ...prev,
-                                        [currentTab]: fullVendor.emails
+                                        [currentTab]: safeFullVendorEmails
                                     }));
-                                    setTabRecipients(prev => ({
+                                    setTabRecipients(prev => (prev[currentTab] ? {
                                         ...prev,
                                         [currentTab]: {
-                                            to: fullVendor.emails,
-                                            cc: prev[currentTab]?.cc || [],
-                                            bcc: prev[currentTab]?.bcc || []
+                                            ...prev[currentTab],
+                                            to: safeFullVendorEmails
                                         }
-                                    }));
-                                    setEmailForm(prev => (activeTab === currentTab ? { ...prev, to: fullVendor.emails } : prev));
+                                    } : prev));
+                                    setEmailForm(prev => (activeTab === currentTab ? { ...prev, to: safeFullVendorEmails } : prev));
                                 }
                             }).catch(console.error);
                         } else {
@@ -1138,89 +1306,29 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
         }
 
         // Aggregate CCs separately for Client tab vs Vendor tab so they never bleed into each other
-        let targetCc: string[] = [];
-        let targetBcc: string[] = [];
-
-        if (tabRecipients[activeTab]) {
-            targetCc = tabRecipients[activeTab].cc || [];
-            targetBcc = tabRecipients[activeTab].bcc || [];
-        } else if (activeTab === 'client') {
-            const clientCcs = new Set<string>();
-            if (ticket.cc && Array.isArray(ticket.cc)) {
-                ticket.cc.forEach(email => email && clientCcs.add(email.toLowerCase().trim()));
-            }
-            // If ticket.cc was empty, initialize from the LATEST client reply only
-            if (clientCcs.size === 0 && replies && Array.isArray(replies)) {
-                const latestClientReply = [...replies].reverse().find(r => r.category === 'client' || (!r.category && r.type !== 'vendor'));
-                if (latestClientReply?.cc && Array.isArray(latestClientReply.cc)) {
-                    latestClientReply.cc.forEach(email => {
-                        const clean = email && email.toLowerCase().trim();
-                        if (clean && !clean.includes('edgestone.in') && clean !== ticket.email?.toLowerCase()) {
-                            clientCcs.add(clean);
-                        }
-                    });
-                }
-            }
-            targetCc = Array.from(clientCcs);
-        } else if (activeTab.startsWith('vendor')) {
-            const isSpecificVendor = activeTab.startsWith('vendor_');
-            const specificVendorId = isSpecificVendor ? activeTab.replace('vendor_', '') : null;
-
-            // Collect all client-side emails to guarantee client emails NEVER appear in vendor CC
-            const clientEmails = new Set<string>();
-            if (ticket.email) clientEmails.add(ticket.email.toLowerCase().trim());
-            if (ticket.cc && Array.isArray(ticket.cc)) {
-                ticket.cc.forEach(email => email && clientEmails.add(email.toLowerCase().trim()));
-            }
-
-            // Also collect other vendors' emails so vendor 1's emails NEVER leak into vendor 2's CC
-            const otherVendorsEmails = new Set<string>();
-            if (ticketCircuit?.isMultiVendor && Array.isArray(ticketCircuit?.vendorCircuits)) {
-                ticketCircuit.vendorCircuits.forEach((vc: any) => {
-                    if (vc.vendorId !== specificVendorId && vc.vendor?.emails) {
-                        vc.vendor.emails.forEach((e: string) => otherVendorsEmails.add(e.toLowerCase().trim()));
-                    }
-                });
-            }
-
-            const vendorCcs = new Set<string>();
-            // Initialize from the LATEST vendor reply for this tab only
-            if (replies && Array.isArray(replies)) {
-                const latestVendorReply = [...replies].reverse().find(r => 
-                    isSpecificVendor
-                        ? r.category === activeTab
-                        : (r.category === 'vendor' || (!r.category && r.type === 'vendor'))
-                );
-                if (latestVendorReply?.cc && Array.isArray(latestVendorReply.cc)) {
-                    latestVendorReply.cc.forEach(email => {
-                        const clean = email && email.toLowerCase().trim();
-                        if (clean && !clean.includes('edgestone.in') && !clientEmails.has(clean) && !otherVendorsEmails.has(clean)) {
-                            vendorCcs.add(clean);
-                        }
-                    });
-                }
-            }
-            targetCc = Array.from(vendorCcs);
-        }
+        const tabSnapshot = tabRecipients[activeTab];
+        const targetBcc: string[] = tabSnapshot?.bcc || [];
 
         setEmailForm(prev => {
-            const toLowerSet = new Set((prev.to || []).map(e => e.toLowerCase().trim()));
-            const cleanCc = targetCc.filter(e => !toLowerSet.has(e.toLowerCase().trim()));
+            const toLowerSet = new Set((prev.to || []).map(e => (e || '').toLowerCase().trim()));
+            const resolvedCc = tabSnapshot?.ccTouched
+                ? (tabSnapshot.cc || [])
+                : getDefaultCcsForTab(activeTab, prev.to);
+            const cleanCc = resolvedCc.filter(e => !toLowerSet.has(e.toLowerCase().trim()));
+            if (cleanCc.length > 0 || targetBcc.length > 0) {
+                setShowCc(true);
+            }
             return {
                 ...prev,
                 cc: cleanCc,
                 bcc: targetBcc.filter(e => !toLowerSet.has(e.toLowerCase().trim()) && !cleanCc.some(c => c.toLowerCase().trim() === e.toLowerCase().trim()))
             };
         });
-        // Auto-expand CC/BCC if pre-existing recipients exist, but never auto-collapse once opened
-        if (targetCc.length > 0 || targetBcc.length > 0) {
-            setShowCc(true);
-        }
 
         return () => {
             isCancelled = true;
         };
-    }, [activeTab, ticket.email, ticket.header, ticket.id, confirmedCircuit, ticket.circuitId, ticket.cc, replies, ticketCircuit]);
+    }, [activeTab, ticket.email, ticket.header, ticket.id, confirmedCircuit, ticket.circuitId, ticket.cc, liveTicketCc, replies, ticketCircuit, getDefaultCcsForTab, isClientAddress]);
 
     // Ensure subject line is locked and populated when opening the email modal or when circuit details finish loading
     useEffect(() => {
@@ -1249,10 +1357,13 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
         }).catch(err => console.error(err));
     }, [activeTab, vendorName, ticket.clientId]);
 
-    // Construct replies from ticket prop & keep fresh via auto-poll and notifications
+    // Construct replies & live ticket.cc from ticket prop & keep fresh via auto-poll and notifications
     useEffect(() => {
         if (ticket.replies) {
             setReplies(ticket.replies);
+        }
+        if (Array.isArray(ticket.cc)) {
+            setLiveTicketCc(ticket.cc);
         }
     }, [ticket]);
 
@@ -1265,6 +1376,9 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                 const fresh = allTickets.find(t => t.id === ticket.id);
                 if (fresh?.replies) {
                     setReplies(fresh.replies);
+                }
+                if (Array.isArray(fresh?.cc)) {
+                    setLiveTicketCc(fresh.cc);
                 }
                 if (fresh?.status) {
                     setTicketStatus(fresh.status);
@@ -1593,6 +1707,16 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
     const addRecipient = (field: 'to' | 'cc' | 'bcc', value: string) => {
         const email = value.trim().replace(/,$/, '');
         if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            // RULE 1 (P1 CONFIDENTIALITY): Strictly block adding Client addresses to Vendor emails and Upstream Vendor addresses to Client emails
+            if (activeTab.startsWith('vendor') && isClientAddress(email)) {
+                toast.error('Confidentiality safeguard: Client email addresses cannot be added to Vendor communications.');
+                return;
+            }
+            if (activeTab === 'client' && isAssignedVendorAddress(email)) {
+                toast.error('Confidentiality safeguard: Upstream vendor email addresses cannot be added to Client communications.');
+                return;
+            }
+
             const cleanLower = email.toLowerCase();
             setEmailForm(prev => {
                 if (prev[field].some(e => e.toLowerCase() === cleanLower)) return prev;
@@ -1619,7 +1743,8 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                     [activeTab]: {
                         to: nextTo,
                         cc: nextCc,
-                        bcc: nextBcc
+                        bcc: nextBcc,
+                        ccTouched: field === 'cc' ? true : Boolean(tPrev[activeTab]?.ccTouched)
                     }
                 }));
 
@@ -1651,7 +1776,8 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                 [activeTab]: {
                     to: nextTo,
                     cc: nextCc,
-                    bcc: nextBcc
+                    bcc: nextBcc,
+                    ccTouched: field === 'cc' ? true : Boolean(tPrev[activeTab]?.ccTouched)
                 }
             }));
 
@@ -1963,7 +2089,7 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                                                 return formatTimeWithTZ(autoReplyTime, globalTimeZone) + ' hrs';
                                             })()}</span>
                                             <div className="flex items-center gap-2.5">
-                                                <button className="hover:text-gray-600 rotate-180" onClick={() => setShowEmailModal(true)}><ReplyIcon size={16} /></button>
+                                                <button className="hover:text-gray-600 rotate-180" onClick={() => openReplyModal()}><ReplyIcon size={16} /></button>
                                                 <button className="hover:text-gray-600"><MoreVertical size={16} /></button>
                                             </div>
                                         </div>
@@ -2024,10 +2150,10 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                                                     {reply.createdAt ? `${formatDateWithTZ(reply.createdAt, globalTimeZone, { day: 'numeric', month: 'short', year: 'numeric' })} • ${formatTimeWithTZ(reply.createdAt, globalTimeZone)} hrs` : `${reply.date} • ${reply.time}`}
                                                 </span>
                                                 <div className="flex items-center gap-2.5">
-                                                    <button className="hover:text-gray-600 cursor-pointer" onClick={() => setShowEmailModal(true)} title="Reply">
+                                                    <button className="hover:text-gray-600 cursor-pointer" onClick={() => openReplyModal(reply)} title="Reply">
                                                         <CornerUpLeft size={16} />
                                                     </button>
-                                                    <button className="hover:text-gray-600 cursor-pointer" onClick={() => setShowEmailModal(true)} title="Reply to Thread">
+                                                    <button className="hover:text-gray-600 cursor-pointer" onClick={() => openReplyModal(reply)} title="Reply to Thread">
                                                         <ReplyIcon size={16} className="-scale-x-100" />
                                                     </button>
                                                     <button className="hover:text-gray-600">
@@ -2071,7 +2197,7 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                                     Maintenance Done — Re-Open
                                 </button> */}
                                 <button
-                                    onClick={() => setShowEmailModal(true)}
+                                    onClick={() => openReplyModal()}
                                     className="flex items-center gap-2 px-5 py-2.5 border border-gray-900 rounded-lg text-[14px] font-bold text-gray-900 hover:bg-gray-50 transition-all active:scale-95"
                                 >
                                     <Mail size={16} />
@@ -2088,7 +2214,7 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                             </button>
                         ) : (
                             <button
-                                onClick={() => setShowEmailModal(true)}
+                                onClick={() => openReplyModal()}
                                 className="flex items-center gap-2 px-6 py-2.5 border border-gray-900 rounded-lg text-[14px] font-bold text-gray-900 hover:bg-gray-50 transition-all active:scale-95"
                             >
                                 <Mail size={16} />
