@@ -12,9 +12,12 @@ import {
     LogOut,
     X,
     Zap,
-    BookOpen
+    BookOpen,
+    Snowflake
 } from 'lucide-react';
+import { toast } from 'react-hot-toast';
 import { useAuth } from '../../contexts/AuthContext';
+import { useTheme } from '../../contexts/ThemeContext';
 import SignaturesPage from '../../pages/dashboard/SignaturesPage';
 import { useAvatar } from '../../hooks/useAvatar';
 
@@ -29,10 +32,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ agentName, isMobileOpen, onClo
     const [showMenu, setShowMenu] = useState(false);
     const [showAccountModal, setShowAccountModal] = useState(false);
     const [showLogoutModal, setShowLogoutModal] = useState(false);
+    const [showThemeModal, setShowThemeModal] = useState(false);
     const menuRef = useRef<HTMLDivElement>(null);
     const navigate = useNavigate();
     const { id } = useParams<{ id: string }>();
     const { isSuperAdmin, isManager, logout, user } = useAuth();
+    const { isChristmas, setTheme } = useTheme();
     
     const agentId = user?.id;
     const { avatarUrl } = useAvatar(agentId);
@@ -80,6 +85,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ agentName, isMobileOpen, onClo
         navigate('/login');
     };
 
+    const handleConfirmThemeSwitch = () => {
+        if (isChristmas) {
+            setTheme('default');
+            toast.success('Switched back to default theme');
+        } else {
+            setTheme('christmas');
+            toast.success('Winter Christmas theme enabled for your account');
+        }
+        setShowThemeModal(false);
+    };
+
     return (
         <>
             {/* Mobile Overlay */}
@@ -91,7 +107,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ agentName, isMobileOpen, onClo
             />
 
             <div
-                className={`fixed inset-y-0 left-0 z-50 bg-white border-r border-slate-200/70 shadow-[1px_0_12px_rgba(0,0,0,0.02)] flex flex-col transition-[width,transform] duration-300 ease-in-out lg:relative lg:z-30 h-screen will-change-[width] print:hidden ${
+                className={`christmas-sidebar fixed inset-y-0 left-0 z-50 bg-white border-r border-slate-200/70 shadow-[1px_0_12px_rgba(0,0,0,0.02)] flex flex-col transition-[width,transform] duration-300 ease-in-out lg:relative lg:z-30 h-screen will-change-[width] print:hidden ${
                     isMobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
                 } ${isCollapsed ? 'lg:w-20' : 'lg:w-72'} w-72`}
             >
@@ -188,6 +204,59 @@ export const Sidebar: React.FC<SidebarProps> = ({ agentName, isMobileOpen, onClo
                         </NavLink>
                     ))}
                 </nav>
+
+                {/* Subtle Account-Specific Theme Toggle Button */}
+                <div className={`px-3 pb-2 transition-all duration-300 ${isCollapsed ? 'px-2 flex justify-center' : ''}`}>
+                    {isCollapsed ? (
+                        <div className="relative group">
+                            <button
+                                onClick={() => setShowThemeModal(true)}
+                                className={`w-10 h-10 flex items-center justify-center rounded-xl border transition-all duration-200 active:scale-95 ${
+                                    isChristmas
+                                        ? 'bg-emerald-50/90 text-emerald-700 border-emerald-200/80 shadow-2xs hover:bg-emerald-100/80'
+                                        : 'bg-slate-50/80 text-slate-500 border-slate-200/70 hover:text-sky-700 hover:bg-sky-50/70 hover:border-sky-200/80'
+                                }`}
+                                aria-label="Theme"
+                            >
+                                <Snowflake size={18} strokeWidth={2} className={isChristmas ? 'text-emerald-600' : ''} />
+                            </button>
+                            <div className="absolute left-[calc(100%+14px)] top-1/2 -translate-y-1/2 px-3 py-1.5 bg-slate-900 text-white text-xs font-semibold rounded-lg shadow-xl opacity-0 -translate-x-1 pointer-events-none group-hover:opacity-100 group-hover:translate-x-0 group-hover:pointer-events-auto transition-all duration-150 whitespace-nowrap z-[100] border border-slate-800 flex items-center drop-shadow-md">
+                                <span>{isChristmas ? 'Christmas Theme (On)' : 'Winter Theme'}</span>
+                                <div className="absolute right-full top-1/2 -translate-y-1/2 border-y-4 border-y-transparent border-r-4 border-r-slate-900" />
+                            </div>
+                        </div>
+                    ) : (
+                        <button
+                            onClick={() => setShowThemeModal(true)}
+                            className={`w-full flex items-center justify-between gap-2.5 px-3.5 py-2 rounded-xl border text-[13px] font-semibold transition-all duration-200 active:scale-[0.98] ${
+                                isChristmas
+                                    ? 'bg-emerald-50/80 text-emerald-800 border-emerald-200/80 hover:bg-emerald-100/70 shadow-2xs'
+                                    : 'bg-slate-50/70 text-slate-600 border-slate-200/70 hover:bg-sky-50/70 hover:text-sky-800 hover:border-sky-200/70'
+                            }`}
+                            title="Switch workspace theme (saved for your account only)"
+                        >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                                <Snowflake
+                                    size={16}
+                                    strokeWidth={2.1}
+                                    className={`flex-shrink-0 ${isChristmas ? 'text-emerald-600' : 'text-sky-500'}`}
+                                />
+                                <span className="truncate">
+                                    {isChristmas ? 'Christmas Theme' : 'Theme'}
+                                </span>
+                            </span>
+                            <span
+                                className={`text-[10.5px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full flex-shrink-0 ${
+                                    isChristmas
+                                        ? 'bg-emerald-600/15 text-emerald-700'
+                                        : 'bg-slate-200/70 text-slate-500'
+                                }`}
+                            >
+                                {isChristmas ? 'On' : 'Winter'}
+                            </span>
+                        </button>
+                    )}
+                </div>
 
                 {/* Footer / Profile Section */}
                 <div className={`border-t border-slate-100 relative transition-all duration-300 ${isCollapsed ? 'p-2' : 'p-3'}`}>
@@ -305,6 +374,60 @@ export const Sidebar: React.FC<SidebarProps> = ({ agentName, isMobileOpen, onClo
                         </button>
                         <div className="flex-1 overflow-hidden relative rounded-[32px]">
                             <SignaturesPage />
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Christmas Theme Confirmation Modal */}
+            {showThemeModal && (
+                <div className="fixed inset-0 z-[200] flex items-center justify-center p-6 bg-[#0F172A]/20 backdrop-blur-[6px] animate-in fade-in duration-300">
+                    <div className="bg-white rounded-[32px] w-full max-w-[420px] shadow-[0_32px_128px_-12px_rgba(15,23,42,0.25)] border border-slate-100 p-9 animate-in zoom-in-95 duration-200 relative">
+                        <button
+                            onClick={() => setShowThemeModal(false)}
+                            className="absolute top-6 right-6 p-2 text-gray-400 hover:text-gray-900 hover:bg-gray-50 rounded-full transition-all"
+                            aria-label="Close"
+                        >
+                            <X size={20} />
+                        </button>
+
+                        <div className="flex flex-col items-center text-center">
+                            <div
+                                className={`w-16 h-16 rounded-2xl flex items-center justify-center mb-5 border ${
+                                    isChristmas
+                                        ? 'bg-slate-50 text-slate-600 border-slate-200/80'
+                                        : 'bg-sky-50 text-emerald-700 border-sky-100'
+                                }`}
+                            >
+                                <Snowflake size={30} strokeWidth={1.9} />
+                            </div>
+                            <h3 className="text-[22px] font-bold text-gray-900 mb-2 tracking-tight">
+                                {isChristmas ? 'Switch to Default Theme?' : 'Switch to Christmas Theme?'}
+                            </h3>
+                            <p className="text-[14px] text-gray-500 mb-7 font-medium leading-relaxed">
+                                {isChristmas
+                                    ? 'Do you want to turn off the subtle winter Christmas theme and switch back to the default workspace theme?'
+                                    : 'Do you want to switch to Christmas theme? This applies a subtle winter theme only to your account and can be reverted anytime.'}
+                            </p>
+
+                            <div className="flex flex-col w-full gap-3">
+                                <button
+                                    onClick={handleConfirmThemeSwitch}
+                                    className={`w-full h-[52px] text-white font-bold rounded-2xl text-[14.5px] shadow-md hover:-translate-y-0.5 transition-all active:scale-95 ${
+                                        isChristmas
+                                            ? 'bg-slate-900 hover:bg-slate-800 shadow-slate-200/60'
+                                            : 'bg-emerald-700 hover:bg-emerald-800 shadow-emerald-100'
+                                    }`}
+                                >
+                                    {isChristmas ? 'Yes, Switch to Default' : 'Yes, Switch to Christmas Theme'}
+                                </button>
+                                <button
+                                    onClick={() => setShowThemeModal(false)}
+                                    className="w-full h-[52px] bg-gray-50 text-gray-600 font-bold rounded-2xl text-[14.5px] hover:bg-gray-100 transition-all active:scale-95"
+                                >
+                                    Cancel
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>

@@ -5,6 +5,7 @@ import { Plus, Calculator as CalcIcon, FileText } from 'lucide-react';
 import { Sidebar } from '../components/ui/Sidebar';
 import { Calculator } from '../components/ui/Calculator';
 import { GlobalStickyNote } from '../components/ui/GlobalStickyNote';
+import { ChristmasThemeOverlay } from '../components/ui/ChristmasThemeOverlay';
 import { useAuth } from '../contexts/AuthContext';
 import { DashboardDataProvider } from '../contexts/DashboardDataContext';
 import { API_BASE_URL } from '../config';
@@ -114,6 +115,7 @@ const DashboardLayout: React.FC = () => {
 
     return (
         <div className="h-screen w-full bg-white flex flex-col lg:flex-row font-sans selection:bg-brand-red selection:text-white overflow-hidden relative">
+            <ChristmasThemeOverlay />
             <Sidebar
                 agentName={user.name}
                 isMobileOpen={isMobileMenuOpen}

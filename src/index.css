@@ -219,4 +219,66 @@
         max-width: 100% !important;
         grid-column: span 12 / span 12 !important;
     }
+
+    .christmas-overlay {
+        display: none !important;
+    }
+}
+
+/* ==========================================================================
+   Optional Account-Specific Subtle Winter Christmas Theme
+   Strictly opt-in via html.christmas-theme — zero impact when disabled.
+   ========================================================================== */
+@keyframes christmasSnowFall {
+    0% {
+        transform: translate3d(0, -16px, 0) rotate(0deg);
+    }
+    50% {
+        transform: translate3d(var(--snow-drift, 14px), 50vh, 0) rotate(180deg);
+    }
+    100% {
+        transform: translate3d(0, 105vh, 0) rotate(360deg);
+    }
+}
+
+.christmas-snowflake {
+    position: fixed;
+    top: -16px;
+    will-change: transform;
+    animation-name: christmasSnowFall;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .christmas-snowflake {
+        animation: none !important;
+        display: none !important;
+    }
+}
+
+html.christmas-theme body {
+    background: linear-gradient(180deg, #f3f7fc 0%, #f8fafc 55%, #f2f7f5 100%);
+}
+
+html.christmas-theme main {
+    background: linear-gradient(180deg, #f3f7fc 0%, #f8fafc 55%, #f3f8f6 100%) !important;
+}
+
+html.christmas-theme .christmas-sidebar {
+    background: linear-gradient(180deg, #ffffff 0%, #f7fafd 72%, #f2f7f5 100%) !important;
+    border-right-color: #dce7f3 !important;
+}
+
+html.christmas-theme .christmas-topbar {
+    background: rgba(255, 255, 255, 0.86) !important;
+    border-bottom-color: #dce7f3 !important;
+}
+
+html.christmas-theme .custom-scrollbar::-webkit-scrollbar-thumb {
+    background-color: #cbd9e8;
+}
+
+html.christmas-theme .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+    background-color: #a9c1da;
 }
