@@ -120,13 +120,40 @@ export const Sidebar: React.FC<SidebarProps> = ({ agentName, isMobileOpen, onClo
                     <X size={20} />
                 </button>
 
-                {/* Logo Area (Preserved exactly as requested) */}
-                <div className={`p-4 h-[110px] flex items-center justify-center overflow-hidden transition-[padding] duration-300 ${isCollapsed ? 'lg:px-2' : 'px-4'}`}>
-                    <img
-                        src="/assets/logo.png"
-                        alt="EdgeStone"
-                        className={`h-[84px] w-auto transition-transform duration-300 ${isCollapsed ? 'scale-50' : 'scale-100'}`}
-                    />
+                {/* Logo Area (Preserved exactly as requested; subtle Santa hat & winter tag ONLY when Christmas theme is active) */}
+                <div className={`p-4 h-[110px] flex flex-col items-center justify-center overflow-hidden transition-[padding] duration-300 ${isCollapsed ? 'lg:px-2' : 'px-4'}`}>
+                    <div className="relative inline-flex items-center justify-center">
+                        <img
+                            src="/assets/logo.png"
+                            alt="EdgeStone"
+                            className={`h-[84px] w-auto transition-transform duration-300 ${isCollapsed ? 'scale-50' : 'scale-100'}`}
+                        />
+                        {isChristmas && !isCollapsed && (
+                            <svg
+                                width="34"
+                                height="28"
+                                viewBox="0 0 40 34"
+                                fill="none"
+                                aria-hidden="true"
+                                className="absolute -top-1 -left-1.5 -rotate-12 drop-shadow-xs pointer-events-none"
+                            >
+                                {/* Red Santa Hat Body */}
+                                <path d="M6 25 C8 12, 20 5, 34 11 C28 14, 26 20, 27 25 Z" fill="#dc2626" />
+                                <path d="M14 14 C19 9, 27 9, 34 11" stroke="#b91c1c" strokeWidth="1.5" strokeLinecap="round" />
+                                {/* Fluffy White Trim */}
+                                <rect x="4" y="23" width="25" height="5.5" rx="2.75" fill="#ffffff" stroke="#dbeafe" strokeWidth="1" />
+                                {/* Pom-Pom */}
+                                <circle cx="35" cy="11.5" r="3.5" fill="#ffffff" stroke="#dbeafe" strokeWidth="1" />
+                            </svg>
+                        )}
+                    </div>
+                    {isChristmas && !isCollapsed && (
+                        <div className="flex items-center gap-1.5 -mt-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50/90 border border-emerald-200/70 text-[10px] font-bold tracking-wide text-emerald-800 uppercase">
+                            <span className="w-1.5 h-1.5 rounded-full bg-red-600 inline-block" />
+                            <span>Winter Edition</span>
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 inline-block" />
+                        </div>
+                    )}
                 </div>
 
                 {/* Refined Desktop Collapse Toggle Button */}

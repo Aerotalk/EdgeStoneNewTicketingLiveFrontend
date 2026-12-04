@@ -241,9 +241,22 @@
     }
 }
 
+@keyframes christmasTwinkle {
+    0%, 100% {
+        opacity: 0.95;
+    }
+    50% {
+        opacity: 0.52;
+    }
+}
+
+.christmas-bulb {
+    animation: christmasTwinkle 3.2s ease-in-out infinite;
+}
+
 .christmas-snowflake {
     position: fixed;
-    top: -16px;
+    top: -18px;
     will-change: transform;
     animation-name: christmasSnowFall;
     animation-timing-function: linear;
@@ -251,34 +264,42 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .christmas-snowflake {
+    .christmas-snowflake,
+    .christmas-bulb {
         animation: none !important;
+    }
+    .christmas-snowflake {
         display: none !important;
     }
 }
 
 html.christmas-theme body {
-    background: linear-gradient(180deg, #f3f7fc 0%, #f8fafc 55%, #f2f7f5 100%);
+    background: linear-gradient(155deg, #e8f2fc 0%, #f2f7fc 48%, #ebf5f0 100%);
 }
 
 html.christmas-theme main {
-    background: linear-gradient(180deg, #f3f7fc 0%, #f8fafc 55%, #f3f8f6 100%) !important;
+    background: linear-gradient(155deg, #e8f2fc 0%, #f2f7fc 48%, #ebf5f0 100%) !important;
 }
 
 html.christmas-theme .christmas-sidebar {
-    background: linear-gradient(180deg, #ffffff 0%, #f7fafd 72%, #f2f7f5 100%) !important;
-    border-right-color: #dce7f3 !important;
+    background: linear-gradient(180deg, #eff6ff 0%, #f7fbff 50%, #edf7f2 100%) !important;
+    border-right-color: #c8def2 !important;
 }
 
 html.christmas-theme .christmas-topbar {
-    background: rgba(255, 255, 255, 0.86) !important;
-    border-bottom-color: #dce7f3 !important;
+    background: linear-gradient(90deg, rgba(240, 247, 255, 0.92) 0%, rgba(255, 255, 255, 0.92) 55%, rgba(238, 249, 244, 0.92) 100%) !important;
+    border-bottom-color: #c8def2 !important;
+}
+
+html.christmas-theme main .bg-white {
+    border-color: #d6e6f5;
+    box-shadow: 0 2px 10px rgba(100, 149, 198, 0.09);
 }
 
 html.christmas-theme .custom-scrollbar::-webkit-scrollbar-thumb {
-    background-color: #cbd9e8;
+    background-color: #b4cde4;
 }
 
 html.christmas-theme .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-    background-color: #a9c1da;
+    background-color: #8eb6db;
 }

@@ -4,6 +4,7 @@ import { toast } from 'react-hot-toast';
 import { GlobalClock } from './GlobalClock';
 import { NotificationDropdown } from './NotificationDropdown';
 import { useDashboardData } from '../../contexts/DashboardDataContext';
+import { useTheme } from '../../contexts/ThemeContext';
 
 interface TopbarProps {
     title: string;
@@ -23,6 +24,7 @@ export const Topbar: React.FC<TopbarProps> = ({
     onRefresh,
 }) => {
     const dashboardData = useDashboardData();
+    const { isChristmas } = useTheme();
     const [isRefreshing, setIsRefreshing] = useState(false);
 
     const handleRefresh = async () => {
@@ -45,7 +47,25 @@ export const Topbar: React.FC<TopbarProps> = ({
 
     return (
         <div className="christmas-topbar sticky top-0 z-20 flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-6 px-4 sm:px-8 py-4 sm:py-6 bg-white/80 backdrop-blur-md border-b border-gray-100 print:hidden">
-            <h1 className="text-lg sm:text-xl font-bold text-gray-700 truncate sm:min-w-[120px]">{title}</h1>
+            <div className="flex items-center gap-2.5 sm:min-w-[120px] min-w-0">
+                <h1 className="text-lg sm:text-xl font-bold text-gray-700 truncate">{title}</h1>
+                {isChristmas && (
+                    <span
+                        title="Season's Greetings"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-50/90 border border-red-200/70 text-[10.5px] font-semibold text-red-700 flex-shrink-0"
+                    >
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            {/* Subtle Holly Leaves & Berries */}
+                            <path d="M12 12 C8 6, 3 7, 3 12 C6 13, 8 15, 12 12 Z" fill="#15803d" />
+                            <path d="M12 12 C16 6, 21 7, 21 12 C18 13, 16 15, 12 12 Z" fill="#166534" />
+                            <circle cx="10.2" cy="13.5" r="2.2" fill="#dc2626" />
+                            <circle cx="13.8" cy="13.5" r="2.2" fill="#dc2626" />
+                            <circle cx="12" cy="11.2" r="2" fill="#ef4444" />
+                        </svg>
+                        <span className="hidden md:inline">Festive</span>
+                    </span>
+                )}
+            </div>
 
             {showSearch && (
                 <div className="relative flex-1 w-full sm:max-w-sm">
