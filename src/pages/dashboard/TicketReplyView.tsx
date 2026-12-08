@@ -33,6 +33,7 @@ import { signatureService, type Signature } from '../../services/signatureServic
 import SignaturesPage from './SignaturesPage';
 
 import { nowDateIST, nowTimeIST, formatDateWithTZ, formatTimeWithTZ } from '../../utils/dateUtils';
+import { sanitizeEmailHtml } from '../../utils/sanitizeHtml';
 import { vendorService } from '../../services/vendorService';
 import { circuitService } from '../../services/circuitService';
 import { clientService } from '../../services/clientService';
@@ -285,15 +286,25 @@ const MessageBodyRenderer: React.FC<{ text?: string; rawHtml?: string }> = ({ te
     return (
         <div
             className="text-[14px] text-gray-700 leading-relaxed font-normal space-y-3 break-words [&_table]:my-2"
-            dangerouslySetInnerHTML={{ __html: content.html || '' }}
+            dangerouslySetInnerHTML={{ __html: sanitizeEmailHtml(content.html || '') }}
         />
     );
+};
+
+const getAttachmentAuthToken = (): string => {
+    try {
+        const storedUser = localStorage.getItem('edgestone_user');
+        const parsed = storedUser ? JSON.parse(storedUser) : null;
+        return parsed?.token || '';
+    } catch (_) {
+        return '';
+    }
 };
 
 // Reusable Attachment Item Renderer with specific support and badge for attached email items (.eml/.msg)
 const AttachmentItemRenderer: React.FC<{ att: any; index: number }> = ({ att, index }) => {
     const fileName = att.originalName || att.filename || att.name || 'Attachment';
-    const isLegacy = !att.url && att.contentBytes;
+    const isLegacy = !att.url && !att.filename && att.contentBytes;
     const isExceeded = !!att.exceededLimit || !!att.error;
     const isEmailAttachment = fileName.toLowerCase().endsWith('.eml') ||
         fileName.toLowerCase().endsWith('.msg') ||
@@ -309,12 +320,18 @@ const AttachmentItemRenderer: React.FC<{ att: any; index: number }> = ({ att, in
             ? att.downloadUrl.replace('http://localhost:5000', apiBase)
             : (att.downloadUrl.startsWith('/') ? `${apiBase}${att.downloadUrl}` : att.downloadUrl);
     } else if (att.url) {
-        downloadUrl = att.url.startsWith('http://localhost:5000') && apiBase
-            ? att.url.replace('http://localhost:5000', apiBase)
-            : (att.url.startsWith('/') ? `${apiBase}${att.url}` : att.url);
+        // Rewrite legacy unauthenticated /uploads/attachments/<file> URLs to authenticated download route
+        const legacyUploadMatch = String(att.url).match(/\/uploads\/attachments\/([^/?#]+)/i);
+        if (legacyUploadMatch) {
+            downloadUrl = `${apiBase}/api/upload/attachments/${encodeURIComponent(decodeURIComponent(legacyUploadMatch[1]))}/download?name=${encodeURIComponent(fileName)}`;
+        } else {
+            downloadUrl = att.url.startsWith('http://localhost:5000') && apiBase
+                ? att.url.replace('http://localhost:5000', apiBase)
+                : (att.url.startsWith('/') ? `${apiBase}${att.url}` : att.url);
+        }
     }
 
-    const handleDownload = (e: React.MouseEvent) => {
+    const handleDownload = async (e: React.MouseEvent) => {
         e.preventDefault();
         if (isExceeded) {
             alert(`Unable to download: ${att.error || 'File exceeded system size limit of 25MB'}`);
@@ -331,15 +348,35 @@ const AttachmentItemRenderer: React.FC<{ att: any; index: number }> = ({ att, in
             return;
         }
 
-        // Stream large files via browser native download
-        const link = document.createElement('a');
-        link.href = downloadUrl;
-        link.download = fileName;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+        if (!downloadUrl || downloadUrl === '#') {
+            toast.error('Attachment download URL is unavailable.');
+            return;
+        }
+
+        try {
+            const token = getAttachmentAuthToken();
+            const response = await fetch(downloadUrl, {
+                method: 'GET',
+                headers: token ? { Authorization: `Bearer ${token}` } : {}
+            });
+
+            if (!response.ok) {
+                throw new Error(response.status === 401 ? 'Session expired. Please sign in again.' : `Download failed (${response.status})`);
+            }
+
+            const blob = await response.blob();
+            const blobUrl = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = blobUrl;
+            link.download = fileName;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+        } catch (err: any) {
+            console.error('Authenticated attachment download failed:', err);
+            toast.error(err?.message || 'Failed to download attachment');
+        }
     };
 
     return (

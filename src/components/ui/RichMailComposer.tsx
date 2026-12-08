@@ -22,6 +22,7 @@ import {
     Rows2,
     X
 } from 'lucide-react';
+import { sanitizeEmailHtml, sanitizeSignatureHtml } from '../../utils/sanitizeHtml';
 
 interface RichMailComposerProps {
     valueHtml: string;
@@ -82,7 +83,7 @@ export const RichMailComposer: React.FC<RichMailComposerProps> = ({
     useEffect(() => {
         if (!editorRef.current) return;
         if (editorRef.current.innerHTML !== valueHtml && document.activeElement !== editorRef.current) {
-            editorRef.current.innerHTML = valueHtml || '';
+            editorRef.current.innerHTML = sanitizeEmailHtml(valueHtml || '');
         }
     }, [valueHtml]);
 
@@ -164,7 +165,7 @@ export const RichMailComposer: React.FC<RichMailComposerProps> = ({
         }
         tableHtml += `</tbody></table><p><br></p>`;
 
-        document.execCommand('insertHTML', false, tableHtml);
+        document.execCommand('insertHTML', false, sanitizeEmailHtml(tableHtml));
         setShowTablePicker(false);
         emitChange();
     };
@@ -350,7 +351,7 @@ export const RichMailComposer: React.FC<RichMailComposerProps> = ({
                     return `<td style="padding:8px 12px;border:1px solid #cbd5e1;color:#334155;vertical-align:top;font-size:13px;${styleVal}" ${cleanAttrs}>`;
                 });
 
-                document.execCommand('insertHTML', false, clean);
+                document.execCommand('insertHTML', false, sanitizeEmailHtml(clean));
                 emitChange();
                 return;
             }
@@ -364,7 +365,7 @@ export const RichMailComposer: React.FC<RichMailComposerProps> = ({
                 .replace(/<\/?w:[^>]*>/gi, '')
                 .replace(/class="Mso[^"]*"/gi, '');
 
-            document.execCommand('insertHTML', false, clean);
+            document.execCommand('insertHTML', false, sanitizeEmailHtml(clean));
             emitChange();
             return;
         }
@@ -387,7 +388,7 @@ export const RichMailComposer: React.FC<RichMailComposerProps> = ({
                 }
                 tableHtml += `</tbody></table><p><br></p>`;
 
-                document.execCommand('insertHTML', false, tableHtml);
+                document.execCommand('insertHTML', false, sanitizeEmailHtml(tableHtml));
                 emitChange();
                 return;
             }
@@ -753,7 +754,7 @@ export const RichMailComposer: React.FC<RichMailComposerProps> = ({
                 {signatureHtml && (
                     <div
                         className="mt-6 pt-4 border-t border-gray-100 text-[14px] text-gray-600 select-none opacity-90 pointer-events-none"
-                        dangerouslySetInnerHTML={{ __html: signatureHtml }}
+                        dangerouslySetInnerHTML={{ __html: sanitizeSignatureHtml(signatureHtml) }}
                     />
                 )}
             </div>

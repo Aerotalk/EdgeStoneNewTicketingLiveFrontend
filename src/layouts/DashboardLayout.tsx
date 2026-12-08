@@ -9,6 +9,7 @@ import { ChristmasThemeOverlay } from '../components/ui/ChristmasThemeOverlay';
 import { useAuth } from '../contexts/AuthContext';
 import { DashboardDataProvider } from '../contexts/DashboardDataContext';
 import { API_BASE_URL } from '../config';
+import { notificationService } from '../services/notificationService';
 
 const DashboardLayout: React.FC = () => {
     const { id } = useParams<{ id: string }>();
@@ -22,12 +23,15 @@ const DashboardLayout: React.FC = () => {
         document.title = 'EdgeStone - Dashboard';
     }, []);
 
-    // Notifications Stream — with auto-reconnect & chime sound
+    // Notifications Stream — authenticated via single-use SSE ticket with auto-reconnect & chime sound
     useEffect(() => {
+        if (!user?.token) return;
+
         const apiBase = API_BASE_URL;
         let eventSource: EventSource | null = null;
         let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
         let retryDelay = 3000;
+        let isDisposed = false;
 
         const playChime = () => {
             try {
@@ -50,58 +54,75 @@ const DashboardLayout: React.FC = () => {
             } catch (_) { /* AudioContext may be blocked before user interaction */ }
         };
 
-        const connect = () => {
-            eventSource = new EventSource(`${apiBase}/api/notifications/stream`);
-
-            eventSource.onmessage = (event) => {
-                try {
-                    const data = JSON.parse(event.data);
-                    if (data.type === 'connected') {
-                        retryDelay = 3000; // Reset backoff on successful connect
-                        return;
-                    }
-
-                    // Toast notification
-                    if (data.type === 'closed_ticket_reply') {
-                        toast(data.message, {
-                            duration: 9000,
-                            icon: '⚠️',
-                            style: { background: '#451a03', color: '#fef3c7', border: '1px solid #d97706', borderRadius: '12px', fontWeight: '600' }
-                        });
-                    } else {
-                        toast.success(data.message, {
-                            duration: 6000,
-                            icon: '🔔',
-                            style: { background: '#1e1e2e', color: '#fff', borderRadius: '12px', fontWeight: '600' }
-                        });
-                    }
-
-                    // Chime
-                    playChime();
-
-                    // Dispatch custom event to trigger Notification panel refresh
-                    window.dispatchEvent(new CustomEvent('new_notification', { detail: data }));
-
-                } catch (error) {
-                    console.error('[Keery] Error parsing notification:', error);
-                }
-            };
-
-            eventSource.onerror = () => {
-                eventSource?.close();
-                // Reconnect with backoff (max 30s)
-                retryDelay = Math.min(retryDelay * 1.5, 30000);
-                reconnectTimer = setTimeout(connect, retryDelay);
-            };
+        const scheduleReconnect = () => {
+            if (isDisposed) return;
+            retryDelay = Math.min(retryDelay * 1.5, 30000);
+            reconnectTimer = setTimeout(() => {
+                void connect();
+            }, retryDelay);
         };
 
-        connect();
+        const connect = async () => {
+            if (isDisposed) return;
+            try {
+                const ticket = await notificationService.getStreamTicket();
+                if (isDisposed) return;
+
+                eventSource = new EventSource(`${apiBase}/api/notifications/stream?ticket=${encodeURIComponent(ticket)}`);
+
+                eventSource.onmessage = (event) => {
+                    try {
+                        const data = JSON.parse(event.data);
+                        if (data.type === 'connected') {
+                            retryDelay = 3000; // Reset backoff on successful connect
+                            return;
+                        }
+
+                        // Toast notification
+                        if (data.type === 'closed_ticket_reply') {
+                            toast(data.message, {
+                                duration: 9000,
+                                icon: '⚠️',
+                                style: { background: '#451a03', color: '#fef3c7', border: '1px solid #d97706', borderRadius: '12px', fontWeight: '600' }
+                            });
+                        } else {
+                            toast.success(data.message, {
+                                duration: 6000,
+                                icon: '🔔',
+                                style: { background: '#1e1e2e', color: '#fff', borderRadius: '12px', fontWeight: '600' }
+                            });
+                        }
+
+                        // Chime
+                        playChime();
+
+                        // Dispatch custom event to trigger Notification panel refresh
+                        window.dispatchEvent(new CustomEvent('new_notification', { detail: data }));
+
+                    } catch (error) {
+                        console.error('[Keery] Error parsing notification:', error);
+                    }
+                };
+
+                eventSource.onerror = () => {
+                    eventSource?.close();
+                    eventSource = null;
+                    scheduleReconnect();
+                };
+            } catch (error) {
+                console.warn('[Keery] Failed to authenticate notification stream, retrying:', error);
+                scheduleReconnect();
+            }
+        };
+
+        void connect();
 
         return () => {
+            isDisposed = true;
             eventSource?.close();
             if (reconnectTimer) clearTimeout(reconnectTimer);
         };
-    }, []);
+    }, [user?.token]);
 
     // Wait for auth state to be restored from localStorage before redirecting
     if (isLoading) {

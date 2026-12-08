@@ -19,6 +19,7 @@ import { signatureService, type Signature } from '../../services/signatureServic
 import { useAuth } from '../../contexts/AuthContext';
 import { useAvatar } from '../../hooks/useAvatar';
 import { API_BASE_URL } from '../../config';
+import { sanitizeSignatureHtml, isSafeImageUrl, isSafeLinkUrl } from '../../utils/sanitizeHtml';
 
 // ─── Signature Editor Toolbar ─────────────────────────────────────────────────
 const exec = (cmd: string, value?: string) => document.execCommand(cmd, false, value);
@@ -66,7 +67,7 @@ const SignatureEditor: React.FC<SignatureEditorProps> = ({ initialContent, onCha
 
     useEffect(() => {
         if (editorRef.current && initialContent !== editorRef.current.innerHTML) {
-            editorRef.current.innerHTML = initialContent;
+            editorRef.current.innerHTML = sanitizeSignatureHtml(initialContent || '');
         }
     }, [initialContent]);
 
@@ -91,7 +92,7 @@ const SignatureEditor: React.FC<SignatureEditorProps> = ({ initialContent, onCha
         fonts.forEach(font => {
             const span = document.createElement('span');
             span.style.color = font.getAttribute('color') || '';
-            span.innerHTML = font.innerHTML;
+            span.innerHTML = sanitizeSignatureHtml(font.innerHTML);
             font.parentNode?.replaceChild(span, font);
         });
         return editorRef.current.innerHTML;
@@ -113,9 +114,12 @@ const SignatureEditor: React.FC<SignatureEditorProps> = ({ initialContent, onCha
         setUploadingImg(true);
         try {
             const url = await onImageUpload(file);
+            if (!isSafeImageUrl(url)) {
+                throw new Error('Unsafe image URL blocked');
+            }
             restoreSelection();
             editorRef.current?.focus();
-            exec('insertHTML', `<img src="${url}" alt="signature-image" style="max-width:300px;width:300px;height:auto;display:inline-block;" />`);
+            exec('insertHTML', sanitizeSignatureHtml(`<img src="${url}" alt="signature-image" style="max-width:300px;width:300px;height:auto;display:inline-block;" />`));
             onChange(editorRef.current?.innerHTML || '');
         } catch {
             toast.error('Failed to upload image');
@@ -127,7 +131,12 @@ const SignatureEditor: React.FC<SignatureEditorProps> = ({ initialContent, onCha
 
     const handleLink = () => {
         const url = prompt('Enter URL:', 'https://');
-        if (url) execAndFocus('createLink', url);
+        if (!url) return;
+        if (!isSafeLinkUrl(url)) {
+            toast.error('Only http://, https://, or mailto: links are allowed.');
+            return;
+        }
+        execAndFocus('createLink', url.trim());
     };
 
     const setFontSizeCmd = (size: string) => {
@@ -423,6 +432,12 @@ const SignaturesPage: React.FC = () => {
     };
 
     const handleImageUpload = useCallback(async (file: File): Promise<string> => {
+        const allowedMimes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+        const ext = file.name.toLowerCase().split('.').pop() || '';
+        const allowedExts = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
+        if (!allowedMimes.includes(file.type.toLowerCase()) || !allowedExts.includes(ext)) {
+            throw new Error('Only JPG, PNG, GIF, and WEBP images are allowed (SVG is blocked for security).');
+        }
         if (file.size > 5 * 1024 * 1024) throw new Error('Image must be smaller than 5MB');
         try {
             const formData = new FormData();
