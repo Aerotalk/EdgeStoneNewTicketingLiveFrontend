@@ -623,13 +623,12 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
 
     // Helper to calculate the immutable locked subject line for mid-conversation replies
     const getLockedSubject = (tab: string = activeTab): string => {
+        const isMaintenanceTicket = Boolean(ticket.isMaintenance || ticket.status?.toLowerCase() === 'maintenance');
+        const isVendorTicket = Boolean(ticket.ticketType === 'Vendor' || ticket.ticketId?.toUpperCase().startsWith('#V'));
+
         if (tab.startsWith('vendor')) {
             const isSpecificVendor = tab.startsWith('vendor_');
             const vendorReplies = replies.filter(r => r && (isSpecificVendor ? r.category === tab : (r.category === tab || r.category === 'vendor' || r.category?.startsWith('vendor_') || r.type === 'vendor')));
-
-            // Identify if this is a Maintenance ticket or Vendor-originated ticket
-            const isMaintenanceTicket = ticket.isMaintenance || ticket.status?.toLowerCase() === 'maintenance';
-            const isVendorTicket = ticket.ticketType === 'Vendor' || ticket.ticketId?.includes('V');
 
             // Resolve supplierCircuitId vs confidential customerCircuitId
             let supplierId: string | null = null;
@@ -695,6 +694,105 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                 return `Re: [${ticket.ticketId}-V] ${getCleanSubject(ticket.header) || ticket.header}`;
             }
             return `Re: [${ticket.ticketId}-V] Issue regarding Vendor Circuit`;
+        }
+
+        // ── CLIENT TAB SUBJECT (BIDIRECTIONAL RULE 1 P1 CONFIDENTIALITY) ──
+        // Collect all vendor supplier circuit IDs / PO numbers / vendor docket IDs that must NEVER appear on a Client subject
+        const customerCircuitId = (ticketCircuit?.customerCircuitId || '').trim();
+        const customerCircuitLower = customerCircuitId.toLowerCase();
+
+        const sensitiveVendorTokens = new Set<string>();
+        const addVendorToken = (val?: string | null) => {
+            const raw = (val || '').trim();
+            if (!raw) return;
+            const candidates = [raw, ...raw.split(/[\s/|(),;]+/)];
+            for (const part of candidates) {
+                const trimmed = part.trim();
+                if (trimmed.length < 4) continue;
+                const lower = trimmed.toLowerCase();
+                if (customerCircuitLower && (lower === customerCircuitLower || customerCircuitLower.includes(lower))) continue;
+                if (/^(?:circuit|temp|original|link|port|vlan|main|backup|primary|secondary|service|update|issue)$/i.test(trimmed)) continue;
+                if (!isVendorTicket && ticket.header && ticket.header.toLowerCase().includes(lower)) continue;
+                sensitiveVendorTokens.add(trimmed);
+            }
+        };
+
+        addVendorToken(ticketCircuit?.supplierCircuitId);
+        addVendorToken(ticketCircuit?.supplierPoNumber);
+        if (Array.isArray(ticketCircuit?.vendorCircuits)) {
+            ticketCircuit.vendorCircuits.forEach((vc: any) => {
+                addVendorToken(vc?.supplierCircuitId);
+                addVendorToken(vc?.supplierPoNumber);
+            });
+        }
+        if (isVendorTicket && ticket.header) {
+            const vendorDockets = ticket.header.match(/\b(?:Neutrality\.One\s*#\d{4,}|EN_IM_\d+_\d+|CU#\d{4,}|INC\d{5,}|\[M\d{4,}-\d+\]|(?:TT|Docket|Case|SR)\s*#?[:\s-]*\d{5,}[A-Za-z0-9_-]*)\b/gi) || [];
+            vendorDockets.forEach(d => addVendorToken(d));
+        }
+
+        const containsToken = (haystack: string, needle: string): boolean => {
+            const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            return new RegExp(`(?:^|[^a-zA-Z0-9])${escaped}(?:$|[^a-zA-Z0-9])`, 'i').test(haystack);
+        };
+
+        const leaksVendorData = (candSub?: string): boolean => {
+            if (!candSub || !candSub.trim()) return false;
+            // Block any EdgeStone vendor thread tag like [#1228-V] / [#V1228-V]
+            if (/\[#?V?\d+[-\s]+V\]/i.test(candSub)) return true;
+            for (const tok of sensitiveVendorTokens) {
+                if (containsToken(candSub, tok)) return true;
+            }
+            if (isVendorTicket) {
+                const cleanVendorHeader = getCleanSubject(ticket.header);
+                if (cleanVendorHeader && cleanVendorHeader.length > 6 && candSub.toLowerCase().includes(cleanVendorHeader.toLowerCase())) {
+                    return true;
+                }
+                const clientNameLower = (ticket.client?.name || ticketCircuit?.client?.name || '').trim().toLowerCase();
+                const vendorNames = [
+                    ticket.vendor?.name,
+                    ticketCircuit?.vendor?.name,
+                    ...(Array.isArray(ticketCircuit?.vendorCircuits) ? ticketCircuit.vendorCircuits.map((vc: any) => vc?.vendor?.name) : [])
+                ].filter((n): n is string => Boolean(n && n.trim().length >= 4 && n.trim().toLowerCase() !== clientNameLower));
+                if (vendorNames.some(vn => containsToken(candSub, vn.trim()))) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        if (isVendorTicket) {
+            // 1. Check if this ticket already has a CLEAN Client-tab reply subject (auto-healing any historical leaked subject)
+            const clientReplies = replies.filter(r => r && r.type !== 'vendor' && (!r.category || r.category === 'client' || r.type === 'client'));
+            const latestCleanClientReply = [...clientReplies]
+                .reverse()
+                .find(r => r.subject && r.subject.trim() && r.subject !== 'null' && !leaksVendorData(r.subject));
+
+            if (latestCleanClientReply?.subject) {
+                const sanitized = sanitizeSubjectLine(latestCleanClientReply.subject);
+                const withoutRe = sanitized.replace(/^(?:(?:re|fwd|fw|回复|答复|转发)[：:\s]+)+/gi, '').trim();
+                return `Re: ${withoutRe}`;
+            }
+
+            // 2. Resolve customer-facing Circuit ID safely (NEVER fall back to supplierCircuitId or vendor ticket.header!)
+            let safeCustomerId = customerCircuitId;
+            if (!safeCustomerId) {
+                const rawCkt = (confirmedCircuit || ticket.circuitId || '').trim();
+                const isSupplierOrHeaderCkt = !rawCkt ||
+                    Array.from(sensitiveVendorTokens).some(tok => tok.toLowerCase() === rawCkt.toLowerCase()) ||
+                    (ticket.header ? containsToken(ticket.header, rawCkt) : false);
+                if (!isSupplierOrHeaderCkt) {
+                    safeCustomerId = rawCkt;
+                }
+            }
+
+            if (isMaintenanceTicket) {
+                return safeCustomerId
+                    ? `[${ticket.ticketId}] Maintenance Notification regarding Circuit ${safeCustomerId}`
+                    : `[${ticket.ticketId}] Maintenance Notification`;
+            }
+            return safeCustomerId
+                ? `[${ticket.ticketId}] Service Update regarding Circuit ${safeCustomerId}`
+                : `[${ticket.ticketId}] Service Update`;
         }
 
         const cleanHeader = getCleanSubject(ticket.header) || sanitizeSubjectLine(ticket.header);
@@ -823,9 +921,18 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                 }
             }
 
-            // 2. Merge persisted ticket.cc (live-synced) so no active client-side stakeholder is dropped
+            // 2. Merge persisted ticket.cc (live-synced) so no active client-side stakeholder is dropped.
+            // On Vendor-originated (#V) tickets, ticket.cc initially came from the Vendor's root email,
+            // so only pull entries that positively belong to this ticket's Client (or internal EdgeStone staff).
+            const isVendorOriginated = Boolean(ticket.ticketType === 'Vendor' || ticket.ticketId?.toUpperCase().startsWith('#V'));
             const baseTicketCcs = liveTicketCc.length > 0 ? liveTicketCc : (Array.isArray(ticket.cc) ? ticket.cc : []);
-            baseTicketCcs.forEach(e => tryAdd(e, allowClientCc));
+            baseTicketCcs.forEach(e => tryAdd(e, (lower) => {
+                if (!allowClientCc(lower)) return false;
+                if (isVendorOriginated) {
+                    return isClientAddress(lower) || lower.endsWith('@edgestone.in') || lower.endsWith('@edgestone.sg');
+                }
+                return true;
+            }));
 
             return Array.from(deduped.values());
         }
@@ -1133,11 +1240,16 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
 
     useEffect(() => {
         circuitService.getAllCircuits().then(circuits => {
+            const cktCandidates = [confirmedCircuit, ticket.circuitId, ticket.header]
+                .filter((v): v is string => Boolean(v && v.trim()))
+                .map(v => v.trim().toLowerCase());
             const matchedCircuit = circuits.find(c =>
-                (confirmedCircuit && c.customerCircuitId === confirmedCircuit) ||
-                c.customerCircuitId === ticket.header ||
-                c.customerCircuitId === ticket.circuitId ||
-                c.id === ticket.circuitId
+                cktCandidates.some(cand =>
+                    c.id?.toLowerCase() === cand ||
+                    c.customerCircuitId?.toLowerCase() === cand ||
+                    c.supplierCircuitId?.toLowerCase() === cand ||
+                    (Array.isArray(c.vendorCircuits) && c.vendorCircuits.some((vc: any) => vc.supplierCircuitId?.toLowerCase() === cand))
+                )
             );
             if (matchedCircuit) {
                 setTicketCircuit(matchedCircuit);
@@ -1198,14 +1310,29 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
 
         // Update toEmail when tab or ticket changes
         if (activeTab === 'client') {
+            const isVendorOriginated = Boolean(ticket.ticketType === 'Vendor' || ticket.ticketId?.toUpperCase().startsWith('#V'));
+            const safeClientFallbackTo = (!isVendorOriginated && ticket.email)
+                ? [ticket.email]
+                : (ticket.client?.emails && ticket.client.emails.length > 0 ? [ticket.client.emails[0]] : []);
+            const lockedClientSubject = getLockedSubject('client');
+
             circuitService.getAllCircuits().then(circuits => {
                 if (isCancelled) return;
+                const cktCandidates = [confirmedCircuit, ticket.circuitId, ticket.header]
+                    .filter((v): v is string => Boolean(v && v.trim()))
+                    .map(v => v.trim().toLowerCase());
                 const matchedCircuit = circuits.find(c =>
-                    (confirmedCircuit && c.customerCircuitId === confirmedCircuit) ||
-                    c.customerCircuitId === ticket.header ||
-                    c.customerCircuitId === ticket.circuitId ||
-                    c.id === ticket.circuitId
+                    cktCandidates.some(cand =>
+                        c.id?.toLowerCase() === cand ||
+                        c.customerCircuitId?.toLowerCase() === cand ||
+                        c.supplierCircuitId?.toLowerCase() === cand ||
+                        (Array.isArray(c.vendorCircuits) && c.vendorCircuits.some((vc: any) => vc.supplierCircuitId?.toLowerCase() === cand))
+                    )
                 );
+
+                if (matchedCircuit) {
+                    setTicketCircuit((prev: any) => prev || matchedCircuit);
+                }
 
                 if (matchedCircuit && matchedCircuit.clientId) {
                     clientService.getAllClients().then(clients => {
@@ -1213,7 +1340,7 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                         const found = clients.find(c => c.id === matchedCircuit.clientId);
                         const clientTo = (found && found.emails && found.emails.length > 0)
                             ? [found.emails[0]]
-                            : (ticket.email ? [ticket.email] : []);
+                            : safeClientFallbackTo;
 
                         setTabRecipients(prev => (prev.client ? {
                             ...prev,
@@ -1228,19 +1355,19 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                             return {
                                 ...prev,
                                 to: clientTo,
-                                subject: `Re: [${ticket.ticketId}] ${ticket.header}`
+                                subject: getLockedSubject('client')
                             };
                         });
                     }).catch(() => {
                         if (isCancelled) return;
-                        setEmailForm(prev => (activeTab === 'client' ? { ...prev, to: [ticket.email], subject: `Re: [${ticket.ticketId}] ${ticket.header}` } : prev));
+                        setEmailForm(prev => (activeTab === 'client' ? { ...prev, to: safeClientFallbackTo, subject: lockedClientSubject } : prev));
                     });
                 } else {
-                    setEmailForm(prev => (activeTab === 'client' ? { ...prev, to: [ticket.email], subject: `Re: [${ticket.ticketId}] ${ticket.header}` } : prev));
+                    setEmailForm(prev => (activeTab === 'client' ? { ...prev, to: safeClientFallbackTo, subject: lockedClientSubject } : prev));
                 }
             }).catch(() => {
                 if (isCancelled) return;
-                setEmailForm(prev => (activeTab === 'client' ? { ...prev, to: [ticket.email], subject: `Re: [${ticket.ticketId}] ${ticket.header}` } : prev));
+                setEmailForm(prev => (activeTab === 'client' ? { ...prev, to: safeClientFallbackTo, subject: lockedClientSubject } : prev));
             });
 
         } else if (activeTab.startsWith('vendor')) {
@@ -1280,11 +1407,16 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                 // Fetch the vendor name associated specifically with the connected circuit
                 circuitService.getAllCircuits().then(circuits => {
                     if (isCancelled) return;
+                    const cktCandidates = [confirmedCircuit, ticket.circuitId, ticket.header]
+                        .filter((v): v is string => Boolean(v && v.trim()))
+                        .map(v => v.trim().toLowerCase());
                     const matchedCircuit = circuits.find(c =>
-                        (confirmedCircuit && c.customerCircuitId === confirmedCircuit) ||
-                        c.customerCircuitId === ticket.header ||
-                        c.customerCircuitId === ticket.circuitId ||
-                        c.id === ticket.circuitId
+                        cktCandidates.some(cand =>
+                            c.id?.toLowerCase() === cand ||
+                            c.customerCircuitId?.toLowerCase() === cand ||
+                            c.supplierCircuitId?.toLowerCase() === cand ||
+                            (Array.isArray(c.vendorCircuits) && c.vendorCircuits.some((vc: any) => vc.supplierCircuitId?.toLowerCase() === cand))
+                        )
                     );
 
                     if (matchedCircuit) {
@@ -1617,8 +1749,9 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
             }
 
             // Send to client or vendor based on the active tab
+            // Always prioritize freshly computed getLockedSubject(activeTab) to prevent stale cross-tab subject leakage
             let newReply;
-            const finalSubject = emailForm.subject.trim() || getLockedSubject(activeTab);
+            const finalSubject = getLockedSubject(activeTab) || emailForm.subject.trim();
             if (activeTab.startsWith('vendor')) {
                 const vendorId = activeTab.replace('vendor_', '');
                 newReply = await ticketService.replyToVendor(ticket.id, {
@@ -2496,7 +2629,7 @@ export const TicketReplyView: React.FC<TicketReplyViewProps> = ({ ticket, onBack
                                         readOnly
                                         disabled
                                         tabIndex={-1}
-                                        value={emailForm.subject || getLockedSubject(activeTab)}
+                                        value={getLockedSubject(activeTab)}
                                         className="flex-1 bg-transparent border-none focus:ring-0 text-[13.5px] font-semibold text-slate-800 cursor-not-allowed select-all outline-none p-0 truncate"
                                     />
                                     <div
